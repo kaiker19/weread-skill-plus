@@ -33,7 +33,7 @@ from knowledge_base import (
     set_sync_state,
 )
 
-SKILL_VERSION = "1.0.3"
+SKILL_VERSION = "1.0.4"
 
 
 # ── API helpers ────────────────────────────────────────────────────────────
@@ -47,17 +47,21 @@ def _load_api_key():
         val = key_file.read_text(encoding="utf-8").strip()
         if val:
             return val
-    # 2. .env 文件（兼容本地开发习惯）
+    # 2. 环境变量 WEREAD_API_KEY
+    env_val = os.environ.get("WEREAD_API_KEY", "").strip()
+    if env_val:
+        return env_val
+    # 3. .env 文件（兼容本地开发习惯）
     env_path = root / ".env"
     if env_path.exists():
         for line in env_path.read_text(encoding="utf-8").splitlines():
             if line.strip().startswith("WEREAD_API_KEY="):
-                val = line.split("=", 1)[1].strip()
+                val = line.split("=", 1)[1].strip().strip("\"'")
                 if val:
                     return val
     raise RuntimeError(
         "WEREAD_API_KEY not found. "
-        "Please create data/api_key and paste your key inside."
+        "Please create data/api_key or set WEREAD_API_KEY."
     )
 
 

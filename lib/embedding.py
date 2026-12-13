@@ -26,6 +26,7 @@ import os
 import random
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -35,6 +36,8 @@ from knowledge_base import (
     upsert_embedding,
     count_embeddings,
     count_sources,
+    get_db_path,
+    get_note_chunks,
     get_primary_model,
     get_sources_missing_embedding,
     load_search_embeddings,
@@ -184,7 +187,7 @@ def embed_texts(texts, src=None):
 
 # ── Backfill / incremental ───────────────────────────────────────────────────
 
-def embed_records(records, src=None, verbose=False, progress=None):
+def embed_records(records, src=None, verbose=False, progress=None, db_path=None):
     """Embed and store a list of source rows.
 
     Each record: {source_type, source_id, content, book_id}.
@@ -205,7 +208,7 @@ def embed_records(records, src=None, verbose=False, progress=None):
         for rec, v in zip(batch, vecs):
             arr = np.asarray(v, dtype=np.float32)
             upsert_embedding(rec["source_type"], rec["source_id"], rec["book_id"],
-                             model, int(arr.shape[0]), arr.tobytes())
+                             model, int(arr.shape[0]), arr.tobytes(), db_path=db_path)
             done += 1
         if verbose:
             print(f"  embedded {done}/{len(records)}", file=sys.stderr)
@@ -215,6 +218,14 @@ def embed_records(records, src=None, verbose=False, progress=None):
             except Exception:
                 pass
     return done
+
+
+def embed_note(note_id, db_path=None, verbose=False):
+    """立即为一条沉淀笔记的全部切片生成向量并入库（无嵌入源时静默返回 0）。"""
+    chunks = get_note_chunks(note_id, db_path=db_path)
+    if not chunks:
+        return 0
+    return embed_records(chunks, verbose=verbose, db_path=db_path)
 
 
 def backfill(limit=None, verbose=True, progress=None):
@@ -268,8 +279,25 @@ def _quiet_fp(fn):
     return wrapper
 
 
-# 批注（用户自己的思考）在召回里小幅提权，与 jieba 兜底路径的口径一致
+# 用户自己的思考在召回里提权：深聊沉淀笔记 > 微信读书批注 > 原始划线
+_NOTE_BOOST   = 0.06
 _REVIEW_BOOST = 0.03
+
+
+def _source_boost(r) -> float:
+    st = r.get("source_type")
+    if st == "note":
+        return _NOTE_BOOST
+    if st == "review":
+        return _REVIEW_BOOST
+    return 0.0
+
+
+def _group_key(r) -> str:
+    """跨书/跨笔记去重键：书按 book_id（回退 book_title），专题笔记按 note_id。"""
+    if r.get("source_type") == "note" and not r.get("book_id"):
+        return f"note:{r.get('note_id') or r.get('source_id')}"
+    return r.get("book_id") or r.get("book_title") or r.get("source_id") or ""
 
 
 @_quiet_fp
@@ -323,23 +351,23 @@ def semantic_echoes(today_records, today_book_ids, before_ts,
 
     now_ts = int(time.time())
 
-    # 每本书保留一条：按「提权后分数」排，但展示真实余弦
+    # 每本书/每篇专题笔记保留一条：按「提权后分数」排，但展示真实余弦
     book_best = {}
     for r, s in zip(rows, best):
         raw = float(s)
+        eff = raw + _source_boost(r)
         if raw < min_sim:
             continue
-        eff = raw + (_REVIEW_BOOST if r.get("source_type") == "review" else 0.0)
-        t = r["book_title"]
-        if t not in book_best or eff > book_best[t][0]:
-            book_best[t] = (eff, raw, r)
+        gk = _group_key(r)
+        if gk not in book_best or eff > book_best[gk][0]:
+            book_best[gk] = (eff, raw, r)
 
     ordered = sorted(book_best.values(), key=lambda x: -x[0])[:max_results]
 
     echoes = []
     for eff, raw, r in ordered:
         ct = r.get("create_time") or now_ts
-        echoes.append({
+        item = {
             "book_title":  r["book_title"],
             "author":      r.get("author", ""),
             "content":     r["content"],
@@ -347,7 +375,12 @@ def semantic_echoes(today_records, today_book_ids, before_ts,
             "days_ago":    max(0, (now_ts - ct) // 86400),
             "source_type": r["source_type"],
             "similarity":  round(raw, 3),
-        })
+        }
+        if r.get("source_type") == "note":
+            item["note_id"] = r.get("note_id", "")
+            item["note_kind"] = r.get("note_kind", "")
+            item["section"] = r.get("section", "")
+        echoes.append(item)
     return echoes
 
 
@@ -387,42 +420,68 @@ def semantic_search(query_text, exclude_book_ids=None, before_ts=None,
     now_ts = int(time.time())
     book_best = {}
     for r, s in zip(rows, sims):
-        if s < min_sim:
+        raw = float(s)
+        if raw < min_sim:
             continue
-        t = r["book_title"]
-        if t not in book_best or s > book_best[t][0]:
-            book_best[t] = (float(s), r)
+        eff = raw + _source_boost(r)
+        gk = _group_key(r)
+        if gk not in book_best or eff > book_best[gk][0]:
+            book_best[gk] = (eff, raw, r)
 
     ordered = sorted(book_best.values(), key=lambda x: -x[0])[:max_results]
     out = []
-    for s, r in ordered:
+    for eff, raw, r in ordered:
         ct = r.get("create_time") or now_ts
-        out.append({
+        item = {
             "book_id":     r["book_id"],
             "book_title":  r["book_title"],
             "author":      r.get("author", ""),
             "content":     r["content"],
             "source_type": r["source_type"],
             "days_ago":    max(0, (now_ts - ct) // 86400),
-            "similarity":  round(s, 3),
-        })
+            "similarity":  round(raw, 3),
+        }
+        if r.get("source_type") == "note":
+            item["note_id"] = r.get("note_id", "")
+            item["note_kind"] = r.get("note_kind", "")
+            item["section"] = r.get("section", "")
+        out.append(item)
     return out
 
 
 # ── Insight engines (read-only, pure numpy over stored vectors) ──────────────
 # 这些只读已存向量，不需要运行期 embedding 源（web 端即使没装 fastembed 也能用）。
 
-def _load_all_vectors(model):
+_vec_lock = threading.Lock()
+_vec_cache = {"sig": None, "rows": None, "mat": None}
+
+
+def _db_sig():
+    try:
+        st = get_db_path().stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _load_all_vectors(model, require_book=False):
     """Return (rows, normalized matrix) for all stored vectors of a model."""
     np = _np()
     if np is None or not model:
         return None, None
-    rows = load_search_embeddings(model)
-    if not rows:
-        return None, None
-    mat = np.frombuffer(b"".join(r["vec"] for r in rows), dtype=np.float32)
-    mat = mat.reshape(len(rows), -1)
-    return rows, _normalize(np, mat)
+    sig = (_db_sig(), model, bool(require_book))
+    with _vec_lock:
+        if _vec_cache["sig"] == sig:
+            return _vec_cache["rows"], _vec_cache["mat"]
+        rows = load_search_embeddings(model, require_book=require_book)
+        if not rows:
+            _vec_cache.update(sig=sig, rows=None, mat=None)
+            return None, None
+        mat = np.frombuffer(b"".join(r["vec"] for r in rows), dtype=np.float32)
+        mat = mat.reshape(len(rows), -1)
+        mat = _normalize(np, mat)
+        _vec_cache.update(sig=sig, rows=rows, mat=mat)
+        return rows, mat
 
 
 def _recent_indices(rows, recent_days, fallback_n=50):
@@ -461,7 +520,7 @@ def cross_book_connections(limit=3, anchor_n=24, min_sim=0.78):
     返回 [{anchor, echo, similarity}]，echo 与 anchor 必来自不同书。"""
     np = _np()
     model = get_primary_model()
-    rows, mat = _load_all_vectors(model)
+    rows, mat = _load_all_vectors(model, require_book=True)
     if rows is None:
         return []
 
@@ -512,7 +571,7 @@ def daily_reread(min_age_days=90, recent_days=30, top_k=20):
     """浮现一条够旧、且呼应最近阅读的划线/批注。按当天定种子，一天稳定、每天换。"""
     np = _np()
     model = get_primary_model()
-    rows, mat = _load_all_vectors(model)
+    rows, mat = _load_all_vectors(model, require_book=True)
     if rows is None:
         return None
 
@@ -550,7 +609,7 @@ def cluster_recent_themes(days=30, max_k=4):
     纯 numpy k-means(余弦=归一化点积);代表句取离簇心最近的一条。"""
     np = _np()
     model = get_primary_model()
-    rows, mat = _load_all_vectors(model)
+    rows, mat = _load_all_vectors(model, require_book=True)
     if rows is None:
         return []
 
@@ -621,6 +680,83 @@ def representative_highlights(book_id, n=6):
 
 
 @_quiet_fp
+def book_cross_echoes(book_id, max_results=8, min_sim=0.60, max_anchors=60):
+    """为一本书找出跨书呼应与相关过往沉淀（优先沉淀笔记与批注），供深度共读对话作参照。
+    纯读已存向量，无向量时自动回退 jieba 关键词匹配。"""
+    np = _np()
+    model = get_primary_model()
+    rows, mat = _load_all_vectors(model, require_book=False) if (np is not None and model) else (None, None)
+
+    if rows is not None:
+        book_idx = [i for i, r in enumerate(rows) if r.get("book_id") == book_id]
+        other_idx = [i for i, r in enumerate(rows) if r.get("book_id") != book_id]
+        if book_idx and other_idx:
+            # 优先拿本书的批注/笔记作锚点，划线过多时均匀抽样覆盖全书前中后
+            priority = [i for i in book_idx if rows[i]["source_type"] in ("note", "review")]
+            hls = [i for i in book_idx if rows[i]["source_type"] == "highlight"]
+            budget = max(10, max_anchors - len(priority))
+            if len(hls) > budget:
+                step = len(hls) / float(budget)
+                hls = [hls[int(k * step)] for k in range(budget)]
+            anchors = priority + hls
+
+            a_mat = mat[anchors]
+            o_mat = mat[other_idx]
+            sims = o_mat @ a_mat.T                       # (n_other, n_anchor)
+            best_a_pos = sims.argmax(axis=1)
+            best_raw = sims[np.arange(len(other_idx)), best_a_pos]
+
+            now_ts = int(time.time())
+            best_per_group = {}
+            for pos, oi in enumerate(other_idx):
+                raw = float(best_raw[pos])
+                r = rows[oi]
+                eff = raw + _source_boost(r)
+                if eff < min_sim:
+                    continue
+                gk = _group_key(r)
+                if gk not in best_per_group or eff > best_per_group[gk][0]:
+                    ai = anchors[int(best_a_pos[pos])]
+                    best_per_group[gk] = (eff, raw, rows[ai], r)
+
+            ordered = sorted(best_per_group.values(), key=lambda x: -x[0])[:max_results]
+            out = []
+            for eff, raw, a, e in ordered:
+                ct = e.get("create_time") or now_ts
+                item = {
+                    "book_id":            e.get("book_id", ""),
+                    "book_title":         e["book_title"],
+                    "author":             e.get("author", ""),
+                    "content":            e["content"],
+                    "source_type":        e["source_type"],
+                    "days_ago":           max(0, (now_ts - ct) // 86400),
+                    "similarity":         round(raw, 3),
+                    "anchor_content":     a["content"],
+                    "anchor_source_type": a["source_type"],
+                }
+                if e.get("source_type") == "note":
+                    item["note_id"] = e.get("note_id", "")
+                    item["note_kind"] = e.get("note_kind", "")
+                    item["section"] = e.get("section", "")
+                out.append(item)
+            if out:
+                return out
+
+    # 回退：jieba 关键词匹配（无向量索引时照常可用）
+    try:
+        from knowledge_base import get_highlights_for_book, get_reviews_for_book
+        from echoes import extract_keywords, find_echoes
+        texts = ([r["content"] for r in get_reviews_for_book(book_id)]
+                 + [h["content"] for h in get_highlights_for_book(book_id)])
+        if not texts:
+            return []
+        kws = extract_keywords(texts, top_k=12)
+        return find_echoes({book_id}, kws, before_ts=int(time.time()) + 1, max_results=max_results)
+    except Exception:
+        return []
+
+
+@_quiet_fp
 def hybrid_search(query, limit=20, k_dense=40, k_sparse=40, rrf_k=60, mmr_lambda=0.72):
     """混合检索：语义(dense)+关键词(sparse)用 RRF 融合排名，再 MMR 去冗余。
     catch 精确词(人名/短语)又懂语义，结果相关且不重复。无嵌入源 → 退化关键词。"""
@@ -631,7 +767,7 @@ def hybrid_search(query, limit=20, k_dense=40, k_sparse=40, rrf_k=60, mmr_lambda
     if src is None or np is None or not model:
         return search_content(keyword=query, limit=limit)
 
-    rows = load_search_embeddings(model)   # 全部划线+批注向量及元数据
+    rows = load_search_embeddings(model)   # 全部划线+批注+沉淀笔记向量及元数据
     if not rows:
         return search_content(keyword=query, limit=limit)
     qv = embed_texts([query], src)
@@ -642,8 +778,10 @@ def hybrid_search(query, limit=20, k_dense=40, k_sparse=40, rrf_k=60, mmr_lambda
     cand = np.frombuffer(b"".join(r["vec"] for r in rows), dtype=np.float32).reshape(len(rows), -1)
     cand = _normalize(np, cand)
     sims = cand @ q
+    boosts = np.array([_source_boost(r) for r in rows], dtype=np.float32)
+    eff_sims = sims + boosts
 
-    dense_idx = list(map(int, np.argsort(-sims)[:k_dense]))
+    dense_idx = list(map(int, np.argsort(-eff_sims)[:k_dense]))
     ql = query.strip()
     sparse_idx = [i for i, r in enumerate(rows) if ql and ql in r["content"]][:k_sparse]
 
@@ -655,14 +793,14 @@ def hybrid_search(query, limit=20, k_dense=40, k_sparse=40, rrf_k=60, mmr_lambda
         rrf[i] = rrf.get(i, 0.0) + 1.0 / (rrf_k + rank)
     fused = sorted(rrf, key=lambda i: -rrf[i])[: max(limit * 3, 40)]
 
-    # MMR 去冗余
+    # MMR 去冗余（用提权后的有效分平衡相关性，保留真实余弦供展示）
     selected, pool = [], list(fused)
     while pool and len(selected) < limit:
         if not selected:
             best = pool[0]
         else:
             sel_mat = cand[selected]
-            best = max(pool, key=lambda i: mmr_lambda * float(sims[i])
+            best = max(pool, key=lambda i: mmr_lambda * float(eff_sims[i])
                        - (1 - mmr_lambda) * float((cand[i] @ sel_mat.T).max()))
         selected.append(best); pool.remove(best)
 
@@ -670,25 +808,36 @@ def hybrid_search(query, limit=20, k_dense=40, k_sparse=40, rrf_k=60, mmr_lambda
     out = []
     for i in selected:
         r = rows[i]; ct = r.get("create_time") or now
-        out.append({"content": r["content"], "book_id": r["book_id"],
-                    "book_title": r["book_title"], "author": r.get("author", ""),
-                    "source_type": r["source_type"], "similarity": round(float(sims[i]), 3),
-                    "days_ago": max(0, (now - ct) // 86400), "create_time": r.get("create_time")})
+        item = {"content": r["content"], "book_id": r["book_id"],
+                "book_title": r["book_title"], "author": r.get("author", ""),
+                "source_type": r["source_type"], "similarity": round(float(sims[i]), 3),
+                "days_ago": max(0, (now - ct) // 86400), "create_time": r.get("create_time")}
+        if r.get("source_type") == "note":
+            item["note_id"] = r.get("note_id", "")
+            item["note_kind"] = r.get("note_kind", "")
+            item["section"] = r.get("section", "")
+        out.append(item)
     return out
 
 
 @_quiet_fp
-def explore_search(query, limit=20, concept_floor=0.6):
-    """统一探索：一次混合检索得到划线，并把命中划线**归到各自最近的概念**来点亮图谱。
+def explore_search(query, limit=20, concept_floor=0.6, source_types=None):
+    """统一探索：一次混合检索得到划线/批注/沉淀笔记，并把命中项**归到各自最近的概念**来点亮图谱。
     图谱高亮 = 右栏划线所属概念，两边同源一致；也修了"人名查询点不亮概念"。"""
     from knowledge_base import search_content
     np = _np()
     src = _resolve_source()
     model = get_primary_model()
-    fallback = {"highlights": search_content(keyword=query, limit=limit), "concepts": []}
+    type_set = set(source_types) if source_types else None
+    fb_hl = search_content(keyword=query, limit=limit * 3 if type_set else limit)
+    if type_set:
+        fb_hl = [h for h in fb_hl if h.get("source_type") in type_set][:limit]
+    fallback = {"highlights": fb_hl, "concepts": []}
     if src is None or np is None or not model:
         return fallback
     rows = load_search_embeddings(model)
+    if type_set:
+        rows = [r for r in rows if r.get("source_type") in type_set]
     qv = embed_texts([query], src)
     if not rows or not qv:
         return fallback
@@ -697,9 +846,11 @@ def explore_search(query, limit=20, concept_floor=0.6):
     cand = _normalize(np, np.frombuffer(b"".join(r["vec"] for r in rows),
                                         dtype=np.float32).reshape(len(rows), -1))
     sims = cand @ q
+    boosts = np.array([_source_boost(r) for r in rows], dtype=np.float32)
+    eff_sims = sims + boosts
 
     # 混合：dense top-K + 关键词子串，RRF 融合
-    dense_idx = list(map(int, np.argsort(-sims)[:40]))
+    dense_idx = list(map(int, np.argsort(-eff_sims)[:40]))
     ql = query.strip()
     sparse_idx = [i for i, r in enumerate(rows) if ql and ql in r["content"]][:40]
     rrf = {}
@@ -716,7 +867,7 @@ def explore_search(query, limit=20, concept_floor=0.6):
             best = pool[0]
         else:
             sm = cand[selected]
-            best = max(pool, key=lambda i: 0.72 * float(sims[i])
+            best = max(pool, key=lambda i: 0.72 * float(eff_sims[i])
                        - 0.28 * float((cand[i] @ sm.T).max()))
         selected.append(best); pool.remove(best)
 
@@ -724,10 +875,15 @@ def explore_search(query, limit=20, concept_floor=0.6):
     highlights = []
     for i in selected:
         r = rows[i]; ct = r.get("create_time") or now
-        highlights.append({"content": r["content"], "book_id": r["book_id"],
-                           "book_title": r["book_title"], "author": r.get("author", ""),
-                           "source_type": r["source_type"], "similarity": round(float(sims[i]), 3),
-                           "days_ago": max(0, (now - ct) // 86400), "create_time": r.get("create_time")})
+        item = {"content": r["content"], "book_id": r["book_id"],
+                "book_title": r["book_title"], "author": r.get("author", ""),
+                "source_type": r["source_type"], "similarity": round(float(sims[i]), 3),
+                "days_ago": max(0, (now - ct) // 86400), "create_time": r.get("create_time")}
+        if r.get("source_type") == "note":
+            item["note_id"] = r.get("note_id", "")
+            item["note_kind"] = r.get("note_kind", "")
+            item["section"] = r.get("section", "")
+        highlights.append(item)
 
     # 概念高亮 = 命中划线各自最近的概念
     # 关键词命中的划线(确实含查询词)照常归属；纯语义召回的划线要够相关(≥0.5)才参与，

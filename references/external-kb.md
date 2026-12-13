@@ -7,8 +7,7 @@
 
 ## Obsidian —— 导出 Markdown（无需任何凭证）
 
-每本有划线的书导成一个 `.md`：frontmatter（书名/作者/分类/概念 tags/读完日期）+ 读后总结
-+ 按章节分组的划线 + 批注 + 概念 `[[双链]]`（在 Obsidian graph view 里自动连接同概念的书）。
+每本有划线、批注或沉淀笔记的书导成一个 `.md`：frontmatter（书名/作者/分类/概念 tags/读完日期）+ 深度沉淀笔记（或读后总结）+ 按章节分组的划线 + 批注 + 概念 `[[双链]]`（在 Obsidian graph view 里自动连接同概念的书）。如果有跨书专题沉淀，会额外导出到 `<out>/_专题笔记/`。
 
 ```bash
 python3 cli/weread.py export --out <Obsidian vault 目录>
