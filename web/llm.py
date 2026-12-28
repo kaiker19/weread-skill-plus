@@ -22,6 +22,30 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 
 
+def _is_local(endpoint):
+    """本机端点（Ollama / LM Studio 等）不需要 API Key。"""
+    from urllib.parse import urlparse
+    host = (urlparse(endpoint or "").hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local")
+
+
+def normalize_config(cfg):
+    """校验并规整 LLM 配置，返回 (cfg 或 None, 错误说明)。
+    设置页、capabilities、批量任务共用这一个口径，避免「设置页显示已配置、
+    图谱/总结却提示未配置」。"""
+    if not isinstance(cfg, dict):
+        return None, "配置格式不正确"
+    out = {k: str(cfg.get(k) or "").strip() for k in ("endpoint", "api_key", "model", "format")}
+    out["format"] = out["format"] or "openai"
+    if not out["endpoint"]:
+        return None, "Endpoint 不能为空"
+    if not out["model"]:
+        return None, "模型名不能为空"
+    if not out["api_key"] and (out["format"] != "openai" or not _is_local(out["endpoint"])):
+        return None, "API Key 不能为空（本机 Ollama 等本地端点可留空）"
+    return out, ""
+
+
 def _load_config():
     from knowledge_base import data_dir   # 懒导入：被 server 调用时 lib 已在 path
     p = data_dir() / "llm.json"
@@ -31,10 +55,8 @@ def _load_config():
         cfg = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return None
-    if cfg.get("api_key") and cfg.get("endpoint") and cfg.get("model"):
-        cfg.setdefault("format", "openai")
-        return cfg
-    return None
+    cfg, _ = normalize_config(cfg)
+    return cfg
 
 
 def llm_available() -> bool:
@@ -63,9 +85,10 @@ def _post(url, headers, body):
         raise RuntimeError(f"LLM 响应非法: {raw[:200]}")
 
 
-def chat(system: str, user: str, max_tokens: int = 1500):
-    """统一对话入口。无配置返回 None。"""
-    cfg = _load_config()
+def chat(system: str, user: str, max_tokens: int = 1500, cfg=None):
+    """统一对话入口。无配置返回 None。cfg 可显式传入（设置页保存前先测试用）。"""
+    if cfg is None:
+        cfg = _load_config()
     if cfg is None:
         return None
     fmt = cfg["format"]
@@ -85,7 +108,7 @@ def chat(system: str, user: str, max_tokens: int = 1500):
     if "/chat/completions" not in ep:
         ep = ep + "/chat/completions" if ep.endswith("/v1") else ep + "/v1/chat/completions"
     data = _post(ep,
-                 {"Authorization": f"Bearer {cfg['api_key']}"},
+                 {"Authorization": f"Bearer {cfg['api_key']}"} if cfg.get("api_key") else {},
                  {"model": cfg["model"],
                   "messages": [{"role": "system", "content": system},
                                {"role": "user", "content": user}]})

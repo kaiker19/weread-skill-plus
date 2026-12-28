@@ -1,14 +1,15 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, lazy, Suspense } from 'react'
 import { Routes, Route, Link, Navigate, useLocation } from 'react-router-dom'
-import { Sparkles, BookOpen, Search, PenLine, Settings as SettingsIcon, PanelLeftClose, PanelLeft, Power, Unplug, Loader2 } from 'lucide-react'
+import { Sparkles, BookOpen, Search, PenLine, Settings as SettingsIcon, PanelLeftClose, PanelLeft, Power, Unplug, Loader2, ExternalLink } from 'lucide-react'
 import { api } from './api'
 import Insight from './pages/Insight'
 import Books from './pages/Books'
 import BookDetail from './pages/BookDetail'
-import Explore from './pages/Explore'
-import Write from './pages/Write'
-import Settings from './pages/Settings'
-import Setup from './pages/Setup'
+
+const Explore = lazy(() => import('./pages/Explore'))
+const Write = lazy(() => import('./pages/Write'))
+const Settings = lazy(() => import('./pages/Settings'))
+const Setup = lazy(() => import('./pages/Setup'))
 
 const NAV = [
   { to: '/',        icon: Sparkles, label: '洞见' },
@@ -22,8 +23,9 @@ function isActive(pathname, to) {
 }
 
 /* 桌面：左侧栏（可折叠） */
-function Sidebar({ collapsed, onToggle, standalone, onQuit }) {
+function Sidebar({ collapsed, onToggle, standalone, onQuit, readonly }) {
   const { pathname } = useLocation()
+  const nav = readonly ? NAV.filter(i => i.to !== '/write') : NAV
   const item = (to, Icon, label, faint = false) => {
     const active = isActive(pathname, to)
     return (
@@ -51,10 +53,17 @@ function Sidebar({ collapsed, onToggle, standalone, onQuit }) {
         </button>
       </div>
       <nav className="flex-1 px-3 space-y-1">
-        {NAV.map(({ to, icon: Icon, label }) => item(to, Icon, label))}
+        {nav.map(({ to, icon: Icon, label }) => item(to, Icon, label))}
       </nav>
       <div className="px-3 py-3 border-t border-line space-y-1">
-        {item('/settings', SettingsIcon, '设置', true)}
+        {readonly && (
+          <a href="https://wereadskill.kaiker.cc" title="技能与下载"
+            className={`flex items-center ${collapsed ? 'justify-center' : 'gap-3'} px-3 py-2 rounded-lg text-sm text-clay hover:bg-clay-soft hover:text-clay-ink transition-colors`}>
+            <ExternalLink className="w-[18px] h-[18px] flex-shrink-0" strokeWidth={1.8} />
+            {!collapsed && '技能与下载'}
+          </a>
+        )}
+        {!readonly && item('/settings', SettingsIcon, '设置', true)}
         {standalone && (
           <button onClick={onQuit} title="退出应用"
             className={`w-full flex items-center ${collapsed ? 'justify-center' : 'gap-3'} px-3 py-2 rounded-lg text-sm text-ink-faint hover:bg-rose-50 hover:text-rose-500 transition-colors`}>
@@ -68,11 +77,12 @@ function Sidebar({ collapsed, onToggle, standalone, onQuit }) {
 }
 
 /* 移动：底部导航 */
-function MobileNav() {
+function MobileNav({ readonly }) {
   const { pathname } = useLocation()
+  const nav = readonly ? NAV.filter(i => i.to !== '/write') : NAV
   return (
     <nav className="md:hidden fixed bottom-0 inset-x-0 z-20 bg-surface border-t border-line flex">
-      {NAV.map(({ to, icon: Icon, label }) => {
+      {nav.map(({ to, icon: Icon, label }) => {
         const active = isActive(pathname, to)
         return (
           <Link key={to} to={to}
@@ -83,6 +93,13 @@ function MobileNav() {
           </Link>
         )
       })}
+      {readonly && (
+        <a href="https://wereadskill.kaiker.cc"
+          className="flex-1 flex flex-col items-center gap-0.5 py-2 text-[11px] text-clay">
+          <ExternalLink className="w-5 h-5" strokeWidth={1.8} />
+          下载
+        </a>
+      )}
     </nav>
   )
 }
@@ -98,8 +115,10 @@ export default function App() {
   // dev/agent 版无此路由(404) → 当作已配置、非单机，不挡、不显示退出
   const [configured, setConfigured] = useState(null)
   const [standalone, setStandalone] = useState(false)
+  const [readonly, setReadonly] = useState(false)
   const [exited, setExited]   = useState(false)
   useEffect(() => {
+    api.capabilities().then(c => setReadonly(!!c.readonly)).catch(() => {})
     api.apikeyStatus()
       .then(r => { setConfigured(!!r.configured); setStandalone(true) })
       .catch(() => setConfigured(true))
@@ -174,24 +193,30 @@ export default function App() {
     </div>
   )
   if (configured === null) return <div className="min-h-screen bg-paper" />
-  if (!configured) return <Setup onDone={() => setConfigured(true)} />
+  if (!configured) return (
+    <Suspense fallback={<div className="min-h-screen bg-paper" />}>
+      <Setup onDone={() => setConfigured(true)} />
+    </Suspense>
+  )
 
   return (
     <div className="min-h-screen bg-paper">
-      <Sidebar collapsed={collapsed} onToggle={toggle} standalone={standalone} onQuit={onQuit} />
-      <MobileNav />
+      <Sidebar collapsed={collapsed} onToggle={toggle} standalone={standalone} onQuit={onQuit} readonly={readonly} />
+      <MobileNav readonly={readonly} />
       <main className={`${collapsed ? 'md:ml-16' : 'md:ml-56'} pb-16 md:pb-0 transition-all`}>
+        <Suspense fallback={<div className="p-10 text-sm text-ink-faint">加载中…</div>}>
         <Routes>
           <Route path="/"          element={<Insight />} />
           <Route path="/books"     element={<Books />} />
           <Route path="/books/:id" element={<BookDetail />} />
           <Route path="/explore"   element={<Explore />} />
-          <Route path="/write"     element={<Write />} />
-          <Route path="/settings"  element={<Settings />} />
+          <Route path="/write"     element={readonly ? <Navigate to="/" replace /> : <Write />} />
+          <Route path="/settings"  element={readonly ? <Navigate to="/" replace /> : <Settings />} />
           {/* 旧路由重定向 */}
           <Route path="/knowledge" element={<Navigate to="/explore" replace />} />
           <Route path="/echoes"    element={<Navigate to="/explore?mode=semantic" replace />} />
         </Routes>
+        </Suspense>
       </main>
     </div>
   )

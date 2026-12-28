@@ -27,6 +27,15 @@ function SummaryBody({ text }) {
   return (
     <div className="reading text-[15px] text-ink leading-[1.9] space-y-3">
       {blocks.map((b, i) => {
+        const t = b.trim()
+        const section = t.match(/^【(.+)】$/)
+        if (section) {
+          return (
+            <h3 key={i} className="text-[13px] font-medium text-clay-ink tracking-wide pt-2 first:pt-0">
+              {section[1]}
+            </h3>
+          )
+        }
         if (b.startsWith('>')) {
           return (
             <blockquote key={i} className="border-l-2 border-clay/40 pl-4 text-ink-soft italic">
@@ -42,7 +51,7 @@ function SummaryBody({ text }) {
 
 /* 速览：有总结优先显示总结；否则显示提取式代表划线。
    支持手写/编辑总结，覆盖自动生成的内容。 */
-function DigestCard({ summary, representative, reviewCount, canGenerate, onGenerate, generating, onSave }) {
+function DigestCard({ summary, representative, reviewCount, canGenerate, capsLoaded, onGenerate, generating, onSave, readonly }) {
   const hasSummary = !!summary
   const [editing, setEditing] = useState(false)
   const [draft, setDraft]     = useState('')
@@ -60,9 +69,9 @@ function DigestCard({ summary, representative, reviewCount, canGenerate, onGener
     <div className="bg-surface rounded-2xl border border-line shadow-card p-6 mb-6">
       <div className="flex items-center justify-between mb-3">
         <h2 className="text-sm font-medium text-clay-ink flex items-center gap-1.5">
-          <Sparkles className="w-4 h-4" /> {hasSummary ? '读后总结' : '速览'}
+          <Sparkles className="w-4 h-4" /> {hasSummary ? '读后' : '速览'}
         </h2>
-        {!editing && (
+        {!readonly && !editing && (
           <div className="flex items-center gap-3">
             <button onClick={startEdit}
               className="flex items-center gap-1 text-xs text-ink-faint hover:text-clay">
@@ -74,7 +83,7 @@ function DigestCard({ summary, representative, reviewCount, canGenerate, onGener
                 <RefreshCw className={`w-3 h-3 ${generating ? 'animate-spin' : ''}`} />
                 {generating ? '生成中…' : hasSummary ? 'AI 重新生成' : 'AI 生成总结'}
               </button>
-            ) : !hasSummary && (
+            ) : !hasSummary && capsLoaded && (
               <Link to="/settings" className="text-xs text-ink-faint hover:text-clay">
                 未配置 LLM · 去设置
               </Link>
@@ -125,13 +134,13 @@ export default function BookDetail() {
   const [data, setData]  = useState(null)
   const [tab, setTab]    = useState('highlights')
   const [loading, setLoading] = useState(true)
-  const [caps, setCaps]  = useState({ llm: false })
+  const [caps, setCaps]  = useState({ llm: false, readonly: false, loaded: false })
   const [generating, setGenerating] = useState(false)
 
   useEffect(() => {
     setLoading(true)
     api.book(id).then(setData).finally(() => setLoading(false))
-    api.capabilities().then(setCaps).catch(() => {})
+    api.capabilities().then(c => setCaps({ ...c, loaded: true })).catch(() => {})
   }, [id])
 
   const onGenerate = () => {
@@ -188,10 +197,12 @@ export default function BookDetail() {
         summary={summary}
         representative={representative}
         reviewCount={reviews.length}
-        canGenerate={caps.llm}
+        canGenerate={caps.llm && !caps.readonly}
+        capsLoaded={caps.loaded}
         onGenerate={onGenerate}
         generating={generating}
         onSave={onSaveSummary}
+        readonly={!!caps.readonly}
       />
 
       {/* Tabs */}

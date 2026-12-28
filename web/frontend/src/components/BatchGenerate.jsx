@@ -6,7 +6,7 @@ import { api } from '../api'
 /* 书架「X 本」同一行的轻提示：只做「读后总结」这一件价值即时可见的事。
    概念抽取是知识图谱的内部步骤，不在书架暴露（等图谱页就地触发）。 */
 export default function BatchGenerate() {
-  const [caps, setCaps]       = useState({ llm: false })
+  const [caps, setCaps]       = useState({ llm: false, loaded: false })
   const [pending, setPending] = useState({ summaries: 0, concepts: 0 })
   const [job, setJob]         = useState(null)
   const pollRef = useRef(null)
@@ -14,12 +14,20 @@ export default function BatchGenerate() {
   const refresh = () => api.backfillPending().then(setPending).catch(() => {})
 
   useEffect(() => {
-    api.capabilities().then(setCaps).catch(() => {})
-    refresh()
-    const tick = () => api.backfillStatus().then(j => { setJob(j); if (!j.running) refresh() }).catch(() => {})
-    tick()
-    pollRef.current = setInterval(tick, 2000)
-    return () => clearInterval(pollRef.current)
+    let cancelled = false
+    api.capabilities().then(c => {
+      if (cancelled) return
+      setCaps({ ...c, loaded: true })
+      if (c.readonly) return
+      refresh()
+      const tick = () => api.backfillStatus().then(j => { setJob(j); if (!j.running) refresh() }).catch(() => {})
+      tick()
+      pollRef.current = setInterval(tick, 2000)
+    }).catch(() => {})
+    return () => {
+      cancelled = true
+      if (pollRef.current) clearInterval(pollRef.current)
+    }
   }, [])
 
   const start = (kind) => api.backfillStart(kind).then(() => api.backfillStatus().then(setJob)).catch(e => alert(e.message))
@@ -28,6 +36,8 @@ export default function BatchGenerate() {
     api.backfillStart(kind, true).then(() => api.backfillStatus().then(setJob)).catch(e => alert(e.message))
   }
   const stop  = () => api.backfillStop().catch(() => {})
+
+  if (caps.readonly) return null
 
   if (job?.running) {
     // 书架只管「读后总结」这件事
@@ -48,6 +58,9 @@ export default function BatchGenerate() {
       </span>
     )
   }
+
+  // capabilities 还没回来之前不下结论，避免先闪「去设置」
+  if (!caps.loaded) return null
 
   // 没配 LLM：有待生成才引导去设置；没有就不打扰
   if (!caps.llm) {

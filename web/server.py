@@ -9,17 +9,24 @@ Usage:
     # → http://localhost:8765
 """
 
+import os
 import sys
+import threading
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "lib"))
+# web/ 自身也要在 path 里：llm 模块在这里。从仓库根目录启动、或环境里装了同名 PyPI 包 llm 时，
+# 否则 `from llm import ...` 会失败/导错包，被各处 except 静默吞掉 → 永远显示「未配置」。
+sys.path.insert(0, str(Path(__file__).parent))
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 import uvicorn
 
 from knowledge_base import (
@@ -27,6 +34,7 @@ from knowledge_base import (
     init_db,
     get_all_books,
     get_book,
+    get_db_path,
     get_highlights_for_book,
     get_reviews_for_book,
     search_content,
@@ -34,15 +42,81 @@ from knowledge_base import (
 
 PORT = 8765
 FRONTEND_DIST = Path(__file__).parent / "frontend" / "dist"
+READONLY = os.environ.get("WEREAD_READONLY", "").strip().lower() in ("1", "true", "yes")
 
-app = FastAPI(title="WeRead Dashboard", version="1.0.0", docs_url="/api/docs")
 
+@asynccontextmanager
+async def lifespan(app):
+    init_db()
+    if READONLY:
+        try:
+            insight_connections(limit=8)
+            insight_reread()
+            insight_themes()
+            graph()
+        except Exception:
+            pass
+    yield
+
+
+app = FastAPI(
+    title="WeRead Dashboard",
+    version="1.0.0",
+    docs_url=None if READONLY else "/api/docs",
+    lifespan=lifespan,
+)
+
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:8765"],
+    allow_origins=["http://localhost:5173", "http://localhost:8765", "https://read.kaiker.cc"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def readonly_block_writes(request, call_next):
+    if READONLY and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        return JSONResponse({"detail": "只读公开站，不提供写入"}, status_code=403)
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/assets/"):
+        response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+    elif path.startswith("/api/insight/") or path == "/api/graph":
+        response.headers.setdefault("Cache-Control", "public, max-age=120")
+    elif (response.headers.get("content-type") or "").startswith("text/html"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+# 洞见/图谱：按库文件变化 + 自然日缓存。公开站每天推库后进程会重启，首访前 lifespan 已预热。
+_insight_memo = {}
+_insight_lock = threading.Lock()
+
+
+def _kb_stamp():
+    try:
+        st = get_db_path().stat()
+        return (st.st_mtime_ns, st.st_size, int(time.time()) // 86400)
+    except OSError:
+        return (0, 0, int(time.time()) // 86400)
+
+
+def _memo(name, fn):
+    stamp = _kb_stamp()
+    key = (stamp, name)
+    with _insight_lock:
+        hit = _insight_memo.get(key)
+        if hit is not None:
+            return hit
+    val = fn()
+    with _insight_lock:
+        stale = [k for k in _insight_memo if k[0] != stamp]
+        for k in stale:
+            _insight_memo.pop(k, None)
+        _insight_memo[key] = val
+    return val
 
 
 # ── Stats ─────────────────────────────────────────────────────────────────
@@ -163,13 +237,22 @@ from pydantic import BaseModel
 
 class LLMSettings(BaseModel):
     endpoint: str
-    api_key: str
+    api_key: str = ""
     model: str
     format: str = "openai"
 
 
 from knowledge_base import data_dir
 _LLM_CFG = data_dir() / "llm.json"
+
+
+def _llm_configured():
+    """与 capabilities / 批量任务同一口径（llm.llm_available），不再各判各的。"""
+    try:
+        from llm import llm_available
+        return bool(llm_available())
+    except Exception:
+        return False
 
 
 @app.get("/api/settings/llm")
@@ -183,7 +266,7 @@ def get_llm_settings():
     except Exception:
         return {"configured": False, "endpoint": "", "model": "", "format": "openai"}
     return {
-        "configured": bool(cfg.get("api_key")),
+        "configured": _llm_configured(),
         "endpoint": cfg.get("endpoint", ""),
         "model": cfg.get("model", ""),
         "format": cfg.get("format", "openai"),
@@ -203,17 +286,26 @@ def save_llm_settings(s: LLMSettings):
     # api_key 留空 = 不修改，沿用已存的（兑现 UI「已保存，留空则不修改」的承诺，
     # 避免把空 key 写坏配置导致测试失败）
     api_key = s.api_key.strip() or existing.get("api_key", "")
-    _LLM_CFG.parent.mkdir(parents=True, exist_ok=True)
-    _LLM_CFG.write_text(json.dumps({
-        "endpoint": s.endpoint.strip(), "api_key": api_key,
-        "model": s.model.strip(), "format": s.format.strip() or "openai",
-    }, ensure_ascii=False), encoding="utf-8")
     try:
-        from llm import chat
-        r = chat("只回复两个字：好的", "测试连通")
-        return {"ok": True, "sample": (r or "").strip()[:40]}
+        from llm import chat, normalize_config
+    except Exception as e:
+        return {"ok": False, "error": f"LLM 模块加载失败：{str(e)[:160]}"}
+    cfg, err = normalize_config({
+        "endpoint": s.endpoint, "api_key": api_key,
+        "model": s.model, "format": s.format,
+    })
+    if cfg is None:
+        return {"ok": False, "error": err}
+    # 先测试、通过才落盘：不再出现「测试没过/回复为空却显示已配置」
+    try:
+        r = chat("只回复两个字：好的", "测试连通", cfg=cfg)
     except Exception as e:
         return {"ok": False, "error": str(e)[:200]}
+    if not (r or "").strip():
+        return {"ok": False, "error": "模型返回了空内容，请检查模型名和 Endpoint"}
+    _LLM_CFG.parent.mkdir(parents=True, exist_ok=True)
+    _LLM_CFG.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    return {"ok": True, "sample": r.strip()[:40]}
 
 
 import threading
@@ -329,11 +421,13 @@ def capabilities():
     except Exception:
         llm = False
     try:
-        from embedding import active_model
-        embed = active_model() is not None
+        # 只做轻量判断，绝不能在这里加载模型：TextEmbedding() 缓存缺失时会联网下载，
+        # 把本接口卡住，前端就一直停在默认的「未配置」。
+        from embedding import embedding_ready
+        embed = embedding_ready()
     except Exception:
         embed = False
-    return {"llm": llm, "embedding": embed}
+    return {"llm": False if READONLY else llm, "embedding": embed, "readonly": READONLY}
 
 
 class SummaryIn(BaseModel):
@@ -497,7 +591,10 @@ def insight_connections(limit: int = 3):
         from embedding import cross_book_connections
         # 0.70：实测"债务↔资本/财富/消费"这类明显相关的跨书呼应落在 0.70~0.72，
         # 0.72 会把它们挡掉、导致"今天读了书呼应却不更新"。0.70 仍足够相关。
-        return cross_book_connections(limit=limit, anchor_n=80, min_sim=0.70)
+        return _memo(
+            f"conn:{limit}",
+            lambda: cross_book_connections(limit=limit, anchor_n=80, min_sim=0.70),
+        )
     except Exception:
         return []
 
@@ -507,7 +604,7 @@ def insight_reread():
     """每日重读卡:一条够旧、呼应最近阅读的划线/批注。无则 null。"""
     try:
         from embedding import daily_reread
-        return daily_reread()
+        return _memo("reread", daily_reread)
     except Exception:
         return None
 
@@ -517,7 +614,7 @@ def insight_themes(days: int = 30):
     """最近主题:近 days 划线的向量聚类。无则 []。"""
     try:
         from embedding import cluster_recent_themes
-        return cluster_recent_themes(days=days)
+        return _memo(f"themes:{days}", lambda: cluster_recent_themes(days=days))
     except Exception:
         return []
 
@@ -528,7 +625,7 @@ def insight_themes(days: int = 30):
 def graph():
     try:
         from embedding import build_concept_graph
-        return build_concept_graph()
+        return _memo("graph", build_concept_graph)
     except Exception:
         return {"nodes": [], "links": []}
 
@@ -588,6 +685,14 @@ if FRONTEND_DIST.exists():
     def serve_spa(full_path: str = ""):
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="Not found")
+        if full_path:
+            candidate = (FRONTEND_DIST / full_path).resolve()
+            try:
+                candidate.relative_to(FRONTEND_DIST.resolve())
+            except ValueError:
+                raise HTTPException(status_code=404, detail="Not found")
+            if candidate.is_file():
+                return FileResponse(str(candidate))
         return FileResponse(str(FRONTEND_DIST / "index.html"))
 else:
     @app.get("/")
@@ -598,8 +703,9 @@ else:
 
 if __name__ == "__main__":
     init_db()
-    print(f"WeRead Dashboard → http://localhost:{PORT}")
+    host = os.environ.get("WEREAD_HOST", "127.0.0.1")
+    port = int(os.environ.get("WEREAD_PORT", str(PORT)))
+    print(f"WeRead Dashboard → http://{host}:{port}" + ("  [readonly]" if READONLY else ""))
     if not FRONTEND_DIST.exists():
         print("  (Frontend not built — run: cd web/frontend && npm install && npm run build)")
-    uvicorn.run("server:app", host="127.0.0.1", port=PORT, reload=True,
-                reload_dirs=[str(Path(__file__).parent)])
+    uvicorn.run("server:app", host=host, port=port, reload=not READONLY)

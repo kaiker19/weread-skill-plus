@@ -49,11 +49,18 @@ export default function Settings() {
 
   const save = () => {
     setSaving(true); setResult(null)
-    api.saveLlmSettings(cfg)
-      .then(r => { setResult(r); if (r.ok) setConfigured(true) })
+    api.saveLlmSettings({
+      ...cfg,
+      endpoint: cfg.endpoint.trim(), model: cfg.model.trim(), api_key: cfg.api_key.trim(),
+    })
+      .then(r => { setResult(r); setConfigured(!!r.ok || configured); if (r.ok) setCfg(c => ({ ...c, api_key: '' })) })
       .catch(e => setResult({ ok: false, error: e.message }))
       .finally(() => setSaving(false))
   }
+
+  // 本机端点（Ollama / LM Studio）不需要 API Key
+  const isLocalEndpoint = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:|\/|$)/i.test((cfg.endpoint || '').trim())
+  const keyOptional = cfg.format === 'openai' && isLocalEndpoint
 
   const field = 'w-full px-3 py-2 text-sm border border-line rounded-lg bg-surface focus:outline-none focus:ring-2 focus:ring-clay/30'
 
@@ -144,12 +151,13 @@ export default function Settings() {
         <div>
           <label className="block text-xs text-ink-soft mb-1">
             API Key {configured && <span className="text-ink-faint">（已保存，留空则不修改）</span>}
+            {!configured && keyOptional && <span className="text-ink-faint">（本机端点可留空）</span>}
           </label>
           <input className={field} type="password" placeholder="sk-..."
             value={cfg.api_key} onChange={e => setCfg({ ...cfg, api_key: e.target.value })} />
         </div>
 
-        <button onClick={save} disabled={saving || !cfg.endpoint || !cfg.model || (!cfg.api_key && !configured)}
+        <button onClick={save} disabled={saving || !cfg.endpoint.trim() || !cfg.model.trim() || (!cfg.api_key.trim() && !configured && !keyOptional)}
           className="px-4 py-2 text-sm bg-clay-grad text-white rounded-lg shadow-sm hover:opacity-95 disabled:opacity-40 transition-opacity">
           {saving ? '保存并测试中…' : '保存并测试连接'}
         </button>

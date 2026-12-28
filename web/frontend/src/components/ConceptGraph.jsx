@@ -37,7 +37,7 @@ export default function ConceptGraph({ highlightIds = new Set(), onSelect, selec
   const [loading, setLoading] = useState(true)
   const [hover, setHover]     = useState(null)
   const [pending, setPending] = useState({ concepts: 0 })
-  const [caps, setCaps]       = useState({ llm: false })
+  const [caps, setCaps]       = useState({ llm: false, loaded: false })
   const [job, setJob]         = useState(null)
   const wrapRef = useRef(null)
   const fgRef   = useRef(null)
@@ -46,14 +46,19 @@ export default function ConceptGraph({ highlightIds = new Set(), onSelect, selec
 
   useEffect(() => {
     api.graph().then(setData).finally(() => setLoading(false))
-    api.capabilities().then(setCaps).catch(() => {})
-    api.backfillPending().then(setPending).catch(() => {})
-    const tick = () => api.backfillStatus().then(j => {
-      setJob(j)
-      if (!j.running) api.backfillPending().then(setPending).catch(() => {})
+    let iv
+    api.capabilities().then(c => {
+      setCaps({ ...c, loaded: true })
+      if (c.readonly) return
+      api.backfillPending().then(setPending).catch(() => {})
+      const tick = () => api.backfillStatus().then(j => {
+        setJob(j)
+        if (!j.running) api.backfillPending().then(setPending).catch(() => {})
+      }).catch(() => {})
+      tick()
+      iv = setInterval(tick, 2500)
     }).catch(() => {})
-    const iv = setInterval(tick, 2500)
-    return () => clearInterval(iv)
+    return () => { if (iv) clearInterval(iv) }
   }, [])
 
   useEffect(() => {
@@ -127,9 +132,9 @@ export default function ConceptGraph({ highlightIds = new Set(), onSelect, selec
 
   return (
     <div>
-      {job?.running && job.kind === 'concepts' ? (
+      {caps.readonly ? null : job?.running && job.kind === 'concepts' ? (
         <div className="mb-3 text-xs text-ink-soft">抽取概念中 {job.done}/{job.total}… 完成后刷新看更完整的图谱</div>
-      ) : (pending.concepts > 0 || (caps.llm && data.nodes.length > 0)) ? (
+      ) : !caps.loaded ? null : (pending.concepts > 0 || (caps.llm && data.nodes.length > 0)) ? (
         <div className="mb-3 text-xs flex flex-wrap items-center gap-x-3 gap-y-1">
           {pending.concepts > 0 && (caps.llm ? (
             <span className="text-ink-soft">还有 {pending.concepts} 本书没抽概念，图谱还不完整。
@@ -149,7 +154,7 @@ export default function ConceptGraph({ highlightIds = new Set(), onSelect, selec
         {loading ? (
           <div className="p-10 text-sm text-ink-faint">加载中…</div>
         ) : data.nodes.length === 0 ? (
-          <div className="p-10 text-sm text-ink-faint">还没有概念图谱。{caps.llm ? '点上方「生成概念图谱」。' : '去设置配置 AI 后生成。'}</div>
+          <div className="p-10 text-sm text-ink-faint">还没有概念图谱。{!caps.loaded || caps.readonly ? '' : caps.llm ? '点上方「生成概念图谱」。' : '去设置配置 AI 后生成。'}</div>
         ) : (
           <ForceGraph2D
             ref={fgRef}

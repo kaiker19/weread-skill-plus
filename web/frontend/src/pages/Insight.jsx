@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { RefreshCw } from 'lucide-react'
 import { api, daysAgo, fmtDate } from '../api'
@@ -82,6 +82,9 @@ function EmptyHint({ children }) {
   return <div className="bg-surface rounded-2xl border border-dashed border-line p-6 text-sm text-ink-faint">{children}</div>
 }
 
+// 自动同步只该在本机面板跑一次；切路由会卸载洞见，ref 会丢，故放模块级。
+let autoSyncedThisSession = false
+
 export default function Insight() {
   const [stats, setStats] = useState(null)
   const [allConns, setAllConns] = useState([])   // 整池强连接，前端轮转显示
@@ -90,6 +93,7 @@ export default function Insight() {
   const [themes, setThemes] = useState([])
   const [loading, setLoading] = useState(true)
   const [syncing, setSyncing] = useState(false)
+  const [readonly, setReadonly] = useState(null)  // null = 尚未得知，不能当可写
 
   const load = () => Promise.all([
     api.stats(),
@@ -99,8 +103,12 @@ export default function Insight() {
   ]).then(([s, c, r, t]) => { setStats(s); setAllConns(c); setOffset(0); setReread(r); setThemes(t) })
 
   useEffect(() => { load().finally(() => setLoading(false)) }, [])
+  useEffect(() => {
+    api.capabilities().then(c => setReadonly(!!c.readonly)).catch(() => setReadonly(false))
+  }, [])
 
   const onSync = () => {
+    if (readonly) return
     setSyncing(true)
     api.sync()
       .then(() => load())
@@ -108,15 +116,15 @@ export default function Insight() {
       .finally(() => setSyncing(false))
   }
 
-  // 打开应用时，若上次同步距今超过 12 小时，自动增量同步一次（拉今天新读的 + 嵌入 + 刷新呼应）
-  const autoSynced = useRef(false)
+  // 本机面板：上次同步超过 12 小时则自动增量一次。公开只读站绝不调用。
   useEffect(() => {
-    if (autoSynced.current || syncing || !stats?.last_sync_ts) return
+    if (readonly !== false) return
+    if (autoSyncedThisSession || syncing || !stats?.last_sync_ts) return
     if (Date.now() / 1000 - stats.last_sync_ts > 12 * 3600) {
-      autoSynced.current = true
+      autoSyncedThisSession = true
       onSync()
     }
-  }, [stats])
+  }, [stats, readonly, syncing])
 
   // 「换一批」轮转到下一组（纯前端、瞬时；都来自同一批 ≥阈值 的强连接，故每次都相关又不同）
   const SHOW = 2
@@ -145,11 +153,13 @@ export default function Insight() {
             {stats.last_sync_ts && (
               <span className="text-ink-faint hidden sm:inline">上次同步 {fmtDate(stats.last_sync_ts)}</span>
             )}
-            <button onClick={onSync} disabled={syncing}
-              className="flex items-center gap-1 text-clay hover:text-clay-ink disabled:opacity-50">
-              <RefreshCw className={`w-3 h-3 ${syncing ? 'animate-spin' : ''}`} />
-              {syncing ? '同步中…' : '同步最新'}
-            </button>
+            {!readonly && (
+              <button onClick={onSync} disabled={syncing}
+                className="flex items-center gap-1 text-clay hover:text-clay-ink disabled:opacity-50">
+                <RefreshCw className={`w-3 h-3 ${syncing ? 'animate-spin' : ''}`} />
+                {syncing ? '同步中…' : '同步最新'}
+              </button>
+            )}
           </div>
         </div>
       )}

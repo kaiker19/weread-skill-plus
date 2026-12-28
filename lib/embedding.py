@@ -143,6 +143,27 @@ def active_model() -> str:
     return src["model"] if src else None
 
 
+def embedding_ready() -> bool:
+    """轻量判断语义层是否可用——不加载模型、不联网。
+    capabilities 这类高频接口用它，避免 TextEmbedding() 初始化时去连 HuggingFace 卡死。"""
+    if _source_cache is not None:
+        return True
+    if _np() is None:
+        return False
+    if _load_api_config():
+        return True
+    try:
+        import importlib.util
+        if importlib.util.find_spec("fastembed") is not None:
+            return True
+    except Exception:
+        pass
+    try:
+        return get_primary_model() is not None
+    except Exception:
+        return False
+
+
 # ── Embedding ────────────────────────────────────────────────────────────────
 
 def _embed_api(texts, cfg):

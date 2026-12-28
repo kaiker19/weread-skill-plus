@@ -26,7 +26,7 @@ function BookCard({ book }) {
       className="bg-surface rounded-2xl border border-line shadow-card p-4 hover:shadow-md hover:border-clay/20 transition-all block">
       <div className="flex gap-3.5">
         {book.cover ? (
-          <img src={book.cover} alt={book.title}
+          <img src={book.cover} alt={book.title} loading="lazy" decoding="async"
             className="w-12 h-[68px] object-cover rounded-md flex-shrink-0 border border-line" />
         ) : (
           <div className="w-12 h-[68px] rounded-md bg-clay-soft border border-line flex items-center justify-center flex-shrink-0">

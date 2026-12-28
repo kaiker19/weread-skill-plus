@@ -42,9 +42,9 @@ def main():
     if a.limit:
         books = books[:a.limit]
     if not books:
-        print("没有待抽取的书（都抽过了）。")
+        print("没有待抽取的已读书（未读完不抽，已抽过的会跳过）。")
         return
-    print(f"待抽取 {len(books)} 本，每本间隔 {a.delay}s（已抽过的会跳过）")
+    print(f"待抽取 {len(books)} 本已读书，每本间隔 {a.delay}s（未读完、已抽过的会跳过）")
 
     ok = fail = 0
     for i, b in enumerate(books, 1):
