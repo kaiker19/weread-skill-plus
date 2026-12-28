@@ -1,22 +1,14 @@
 # 打包说明（纯本地版）
 
-> 开发期隔离文档，整体未完成前不进 git。
-
-把 `launcher.py` + FastAPI + 前端 dist 打成**双击即用的单应用**,用户零安装。
-
-## 文件
-
-- `launcher.py` —— 统一入口（用户双击 / agent `python3` 都跑它）。✅ 已验收
-- `setup_api.py` —— 首启向导后端（填 key + 全量同步进度）。✅ 已验收
-- `weread-dashboard.spec` —— PyInstaller 规格（onedir）。⚠️ 待一次构建验证
-- `build_macos.sh` —— Mac 本地：前端 build → PyInstaller → 冒烟 → `.dmg`。
-- `release.yml.draft` —— 三端 CI 草案（定稿后移到 `.github/workflows/`）。
+标签 `v*` 触发跨平台构建。两个平台分别上传安装包，全部成功后统一创建 GitHub Release 草稿。任一平台被取消或失败时，请重跑失败的任务，确认草稿同时含 DMG 和 ZIP 后再发布。
 
 ## 本地构建（macOS）
 
+使用已备好依赖的工作区（前端 node_modules、web/requirements.txt、jieba、fastembed、PyInstaller）。先退出运行中的桌面版。若缺少本地模型缓存，脚本将下载模型。首次构建需要联网。
+
 ```bash
 bash web/standalone/build_macos.sh
-# 产物 dist/WeReadDashboard.dmg；脚本内含「启动二进制 + 探活」冒烟
+# 产物 dist/WeReadDashboard-macos.dmg，含 WeRead Dashboard.app
 ```
 
 ## 构建验证结论（macOS，已实测 PyInstaller 6.21 / arm64）
@@ -77,8 +69,7 @@ bash web/standalone/build_macos.sh
 
 ## 其余决策（不阻塞）
 
-- **embedding 模型不打进二进制**：包体可控。首启向导「开启语义索引」时 fastembed 下载
-  `bge-small-zh-v1.5`(~95MB);不开则回退 jieba,基础功能不受影响。
+- **内置语义模型**：打包时准备 `bge-small-zh-v1.5`，首次打开从安装包复制到用户目录。
 - **签名（v1 不做）**：未签名,首次 macOS「右键→打开」/ Windows「仍要运行」+ 放行图文。
 - **console=True**：首版留控制台看日志;稳定后可改 `False`（.app 双击无终端窗）。
 

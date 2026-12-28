@@ -39,6 +39,13 @@ def normalize_config(cfg):
     out["format"] = out["format"] or "openai"
     if not out["endpoint"]:
         return None, "Endpoint 不能为空"
+    from urllib.parse import urlparse
+    try:
+        parsed = urlparse(out["endpoint"])
+        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+            return None, "请填写完整的 HTTP 或 HTTPS 服务地址"
+    except ValueError:
+        return None, "Endpoint 格式不正确"
     if not out["model"]:
         return None, "模型名不能为空"
     if not out["api_key"] and (out["format"] != "openai" or not _is_local(out["endpoint"])):

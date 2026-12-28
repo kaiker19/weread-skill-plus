@@ -7,7 +7,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write          # 创建 Release 需要
+  contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true   # 主动切到 Node 24，消除 Node 20 弃用告警
@@ -37,6 +37,8 @@ jobs:
         run: |
           pip install -r web/requirements.txt
           pip install jieba fastembed pyinstaller
+      - name: 离线回归测试
+        run: python -m unittest discover -s web/tests -v
       - name: 下载并内置语义模型（美区 runner 可访问 HuggingFace）
         run: python web/standalone/fetch_model.py
       - name: PyInstaller 打包
@@ -44,15 +46,40 @@ jobs:
 
       - name: 打 .dmg (macOS)
         if: matrix.pack == 'dmg'
-        run: hdiutil create -volname "WeRead Dashboard" -srcfolder "dist/WeRead Dashboard.app" -ov -format UDZO "dist/WeReadDashboard-macos.dmg"
+        run: |
+          mkdir -p build/dmg-root
+          ditto "dist/WeRead Dashboard.app" "build/dmg-root/WeRead Dashboard.app"
+          hdiutil create -volname "WeRead Dashboard" -srcfolder build/dmg-root -format UDZO dist/WeReadDashboard-macos.dmg
+          hdiutil verify dist/WeReadDashboard-macos.dmg
       - name: 打 zip (Windows)
         if: matrix.pack == 'zip'
         run: Compress-Archive -Path dist/WeReadDashboard/* -DestinationPath dist/WeReadDashboard-windows.zip
 
-      - name: 挂到 Release（草稿态：构建产物先进草稿，你测完 Win 再手动 Publish）
+      - name: 保留各平台安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-${{ matrix.pack }}
+          path: dist/*.${{ matrix.pack }}
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dashboard-*
+          path: dist
+          merge-multiple: true
+      - name: 确认两个平台的安装包齐全
+        run: test -s dist/WeReadDashboard-macos.dmg && test -s dist/WeReadDashboard-windows.zip
+      - name: 合并到同一份 Release 草稿，验收后手动发布
         uses: softprops/action-gh-release@v2
         with:
           draft: true
+          fail_on_unmatched_files: true
           files: |
             dist/*.dmg
             dist/*.zip

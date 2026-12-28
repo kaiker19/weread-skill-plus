@@ -13,6 +13,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -41,6 +42,7 @@ from knowledge_base import (
 )
 
 PORT = 8765
+VERSION = "1.31"
 FRONTEND_DIST = Path(__file__).parent / "frontend" / "dist"
 READONLY = os.environ.get("WEREAD_READONLY", "").strip().lower() in ("1", "true", "yes")
 
@@ -61,7 +63,7 @@ async def lifespan(app):
 
 app = FastAPI(
     title="WeRead Dashboard",
-    version="1.0.0",
+    version=VERSION,
     docs_url=None if READONLY else "/api/docs",
     lifespan=lifespan,
 )
@@ -69,7 +71,8 @@ app = FastAPI(
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:8765", "https://read.kaiker.cc"],
+    allow_origins=(["https://read.kaiker.cc"] if READONLY else
+                   ["http://localhost:5173", "http://localhost:8765"]),
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -83,8 +86,10 @@ async def readonly_block_writes(request, call_next):
     path = request.url.path
     if path.startswith("/assets/"):
         response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
-    elif path.startswith("/api/insight/") or path == "/api/graph":
+    elif path.startswith("/api/insight/") or (READONLY and path == "/api/graph"):
         response.headers.setdefault("Cache-Control", "public, max-age=120")
+    elif path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
     elif (response.headers.get("content-type") or "").startswith("text/html"):
         response.headers["Cache-Control"] = "no-cache"
     return response
@@ -258,6 +263,8 @@ def _llm_configured():
 @app.get("/api/settings/llm")
 def get_llm_settings():
     """当前 LLM 配置（不回显 key，只报是否已配 + 非敏感字段）。"""
+    if READONLY:
+        raise HTTPException(status_code=403, detail="只读站不提供模型设置")
     import json
     if not _LLM_CFG.exists():
         return {"configured": False, "endpoint": "", "model": "", "format": "openai"}
@@ -265,8 +272,11 @@ def get_llm_settings():
         cfg = json.loads(_LLM_CFG.read_text(encoding="utf-8"))
     except Exception:
         return {"configured": False, "endpoint": "", "model": "", "format": "openai"}
+    if not isinstance(cfg, dict):
+        cfg = {}
     return {
         "configured": _llm_configured(),
+        "has_key": bool(str(cfg.get("api_key") or "").strip()),
         "endpoint": cfg.get("endpoint", ""),
         "model": cfg.get("model", ""),
         "format": cfg.get("format", "openai"),
@@ -283,9 +293,12 @@ def save_llm_settings(s: LLMSettings):
             existing = json.loads(_LLM_CFG.read_text(encoding="utf-8"))
         except Exception:
             existing = {}
-    # api_key 留空 = 不修改，沿用已存的（兑现 UI「已保存，留空则不修改」的承诺，
-    # 避免把空 key 写坏配置导致测试失败）
-    api_key = s.api_key.strip() or existing.get("api_key", "")
+    # 留空仅允许沿用同一端点、同一协议的凭据，切换服务时绝不转发旧 Key。
+    api_key = s.api_key.strip()
+    if (not api_key and isinstance(existing, dict)
+            and s.endpoint.strip().rstrip("/") == str(existing.get("endpoint") or "").strip().rstrip("/")
+            and (s.format.strip() or "openai") == (existing.get("format") or "openai")):
+        api_key = existing.get("api_key", "")
     try:
         from llm import chat, normalize_config
     except Exception as e:
@@ -305,10 +318,8 @@ def save_llm_settings(s: LLMSettings):
         return {"ok": False, "error": "模型返回了空内容，请检查模型名和 Endpoint"}
     _LLM_CFG.parent.mkdir(parents=True, exist_ok=True)
     _LLM_CFG.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
-    return {"ok": True, "sample": r.strip()[:40]}
+    return {"ok": True, "sample": r.strip()[:40], "has_key": bool(cfg["api_key"])}
 
-
-import threading
 
 # 后台批量任务（进程内单任务）：网页触发"批量生成总结/抽取概念"，前端轮询进度
 _job = {"running": False, "kind": None, "total": 0, "done": 0, "ok": 0, "fail": 0, "current": ""}
@@ -350,13 +361,15 @@ def _run_backfill(kind: str, force: bool = False):
                 try:
                     cons = extract_concepts(b["title"], get_highlights_for_book(b["book_id"]),
                                             get_distinct_concept_tags())
-                    if cons is not None:
+                    if cons:
                         replace_book_concepts(b["book_id"], cons); _job["ok"] += 1
                     else:
                         _job["fail"] += 1
                 except Exception:
                     _job["fail"] += 1
                 _job["done"] += 1
+    except Exception:
+        _job["fail"] += 1
     finally:
         _job["running"] = False
         _job["current"] = ""
@@ -391,7 +404,9 @@ def backfill_status():
 @app.get("/api/backfill/pending")
 def backfill_pending():
     from knowledge_base import get_books_needing_summary, get_books_needing_concepts
-    return {"summaries": len(get_books_needing_summary()),
+    with _conn() as c:
+        finished = c.execute("SELECT COUNT(*) FROM books WHERE finish_time IS NOT NULL").fetchone()[0]
+    return {"finished": finished, "summaries": len(get_books_needing_summary()),
             "concepts": len(get_books_needing_concepts())}
 
 
@@ -413,13 +428,7 @@ def trigger_sync():
 @app.get("/api/capabilities")
 def capabilities():
     """前端据此决定是否显示"生成总结"按钮等。"""
-    llm = False
-    embed = False
-    try:
-        from llm import llm_available
-        llm = llm_available()
-    except Exception:
-        llm = False
+    llm = not READONLY and _llm_configured()
     try:
         # 只做轻量判断，绝不能在这里加载模型：TextEmbedding() 缓存缺失时会联网下载，
         # 把本接口卡住，前端就一直停在默认的「未配置」。
@@ -427,11 +436,44 @@ def capabilities():
         embed = embedding_ready()
     except Exception:
         embed = False
-    return {"llm": False if READONLY else llm, "embedding": embed, "readonly": READONLY}
+    return {"llm": llm, "embedding": embed, "readonly": READONLY, "version": VERSION}
 
 
 class SummaryIn(BaseModel):
     content: str
+
+
+class NoteIn(BaseModel):
+    content: str
+    book_id: Optional[str] = None
+
+
+@app.get("/api/notes")
+def recent_notes(book_id: Optional[str] = None):
+    if READONLY:
+        raise HTTPException(status_code=403, detail="只读站不展示私人笔记")
+    from knowledge_base import list_notes
+    fields = ("note_id", "title", "content", "book_id", "book_title", "updated_at")
+    return [{k: n[k] for k in fields} for n in list_notes(book_id=book_id, limit=20)]
+
+
+@app.post("/api/notes")
+def create_note(note: NoteIn):
+    """每次显式保存都新建笔记，保留原有的单书笔记和总结。"""
+    from knowledge_base import save_note
+    book = get_book(note.book_id) if note.book_id else None
+    if note.book_id and not book:
+        raise HTTPException(status_code=404, detail="未找到这本书")
+    text = note.content.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="请先写下想法")
+    try:
+        saved = save_note(title=text.splitlines()[0][:40], content=text,
+                          kind="book" if book else "topic", book_id=note.book_id or None,
+                          note_id=f"note_{uuid.uuid4().hex}", sync_summary=False)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"note_id": saved["note_id"]}
 
 
 @app.post("/api/books/{book_id}/summary")
@@ -494,8 +536,8 @@ def extract_book_concepts_endpoint(book_id: str):
         raise HTTPException(status_code=404, detail="Book not found")
     cons = extract_concepts(book["title"], get_highlights_for_book(book_id),
                             get_distinct_concept_tags())
-    if cons is None:
-        raise HTTPException(status_code=500, detail="LLM 未返回内容")
+    if not cons:
+        raise HTTPException(status_code=422, detail="没有提取到有效概念，已保留原图谱")
     replace_book_concepts(book_id, cons)
     return {"ok": True, "count": len(cons)}
 
@@ -625,9 +667,9 @@ def insight_themes(days: int = 30):
 def graph():
     try:
         from embedding import build_concept_graph
-        return _memo("graph", build_concept_graph)
+        return _memo("graph", build_concept_graph) if READONLY else build_concept_graph()
     except Exception:
-        return {"nodes": [], "links": []}
+        raise HTTPException(status_code=500, detail="图谱暂时无法加载")
 
 
 @app.get("/api/graph/concept/{tag}")

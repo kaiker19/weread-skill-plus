@@ -9,8 +9,8 @@ async function _fetch(path, opts) {
   }
 }
 
-async function get(path) {
-  const res = await _fetch(path)
+async function get(path, options) {
+  const res = await _fetch(path, options)
   if (!res.ok) throw new Error(`${res.status} ${path}`)
   return res.json()
 }
@@ -26,6 +26,8 @@ async function post(path) {
 }
 
 export const api = {
+  notes:          (id) => get('/api/notes' + (id ? '?' + new URLSearchParams({ book_id: id }) : '')),
+  saveNote:       (id, content) => postJson('/api/notes', { book_id: id, content }),
   stats:          ()              => get('/api/stats'),
   books:          (params = {})  => get('/api/books?' + new URLSearchParams(params)),
   book:           (id)           => get(`/api/books/${id}`),
@@ -50,7 +52,7 @@ export const api = {
   backfillStop:   ()     => post('/api/backfill/stop'),
   backfillStatus: ()     => get('/api/backfill/status'),
   backfillPending: ()    => get('/api/backfill/pending'),
-  graph:        ()    => get('/api/graph'),
+  graph:        ()    => get('/api/graph', { cache: 'no-cache' }),
   graphConcept: (tag) => get(`/api/graph/concept/${encodeURIComponent(tag)}`),
   explore:      (q, limit=20) => get(`/api/explore?q=${encodeURIComponent(q)}&limit=${limit}`),
   // 首启向导（仅 standalone 版 setup_api 提供；dev/agent 版无此路由 → 调用方按 404 当已配置处理）

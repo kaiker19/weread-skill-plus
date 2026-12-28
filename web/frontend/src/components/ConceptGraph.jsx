@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import ForceGraph2D from 'react-force-graph-2d'
 import { api } from '../api'
+import useBackfill from '../useBackfill'
 
 /* 概念知识图谱。按 yFiles 方法论：organic 力导向布局 + 按聚类上色 + 节点大小=重要度
    + 悬停聚焦邻居（focus+context，其余淡化）+ 边按相似度粗细 + 标签按缩放/重要度降噪。
@@ -36,30 +37,26 @@ export default function ConceptGraph({ highlightIds = new Set(), onSelect, selec
   const [data, setData]       = useState({ nodes: [], links: [] })
   const [loading, setLoading] = useState(true)
   const [hover, setHover]     = useState(null)
-  const [pending, setPending] = useState({ concepts: 0 })
-  const [caps, setCaps]       = useState({ llm: false, loaded: false })
-  const [job, setJob]         = useState(null)
+  const { caps, pending, job, start, starting, completed, error, retry } = useBackfill('concepts')
+  const [graphError, setGraphError] = useState(false)
+  const [reload, setReload] = useState(0)
   const wrapRef = useRef(null)
   const fgRef   = useRef(null)
   const zoomedRef = useRef(false)
   const [size, setSize] = useState({ w: 800, h: 560 })
 
   useEffect(() => {
-    api.graph().then(setData).finally(() => setLoading(false))
-    let iv
-    api.capabilities().then(c => {
-      setCaps({ ...c, loaded: true })
-      if (c.readonly) return
-      api.backfillPending().then(setPending).catch(() => {})
-      const tick = () => api.backfillStatus().then(j => {
-        setJob(j)
-        if (!j.running) api.backfillPending().then(setPending).catch(() => {})
-      }).catch(() => {})
-      tick()
-      iv = setInterval(tick, 2500)
-    }).catch(() => {})
-    return () => { if (iv) clearInterval(iv) }
-  }, [])
+    let cancelled = false
+    setGraphError(false)
+    setLoading(true)
+    api.graph().then(next => {
+      if (cancelled) return
+      zoomedRef.current = false
+      setData(next)
+    }).catch(() => { if (!cancelled) setGraphError(true) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [completed, reload])
 
   useEffect(() => {
     const el = wrapRef.current
@@ -123,38 +120,39 @@ export default function ConceptGraph({ highlightIds = new Set(), onSelect, selec
   }, [highlightIds, data])
 
   const onNode = (n) => onSelect && onSelect(n.id)
-  const genConcepts = () =>
-    api.backfillStart('concepts').then(() => api.backfillStatus().then(setJob)).catch(e => alert(e.message))
-  const genConceptsForce = () => {
-    if (!window.confirm('重抽全部会用当前设置里的模型，覆盖已有概念。继续？')) return
-    api.backfillStart('concepts', true).then(() => api.backfillStatus().then(setJob)).catch(e => alert(e.message))
-  }
+  const busy = starting || job?.running
+  const ready = caps && !caps.readonly && pending && !busy && !error
+  const empty = data.nodes.length === 0
 
   return (
     <div>
-      {caps.readonly ? null : job?.running && job.kind === 'concepts' ? (
-        <div className="mb-3 text-xs text-ink-soft">抽取概念中 {job.done}/{job.total}… 完成后刷新看更完整的图谱</div>
-      ) : !caps.loaded ? null : (pending.concepts > 0 || (caps.llm && data.nodes.length > 0)) ? (
-        <div className="mb-3 text-xs flex flex-wrap items-center gap-x-3 gap-y-1">
-          {pending.concepts > 0 && (caps.llm ? (
-            <span className="text-ink-soft">还有 {pending.concepts} 本书没抽概念，图谱还不完整。
-              <button onClick={genConcepts} className="text-clay hover:text-clay-ink font-medium underline underline-offset-2 ml-1">点此一键抽取 →</button>
-            </span>
-          ) : (
-            <Link to="/settings" className="text-clay hover:text-clay-ink">配置 AI 可生成完整图谱 · 去设置</Link>
-          ))}
-          {pending.concepts === 0 && caps.llm && data.nodes.length > 0 && (
-            <button onClick={genConceptsForce} title="换模型后重新抽取全部概念（覆盖已有）"
-              className="text-ink-faint hover:text-clay">重抽全部概念</button>
-          )}
-        </div>
-      ) : null}
+      <div role="status" className="mb-3 text-sm text-ink-soft flex flex-wrap items-center gap-3">
+        {error ? <button onClick={retry} className="text-clay-ink">{error} · 重试</button>
+          : busy ? <span>{starting ? '正在启动…' : job.kind === 'concepts'
+            ? `正在生成图谱 ${job.done}/${job.total}` : '正在生成读后总结，完成后可生成图谱'}</span>
+          : ready && <>
+            {job?.kind === 'concepts' && job.fail > 0 &&
+              <span>{job.fail} 本未提取到概念，已保留原有结果。请检查模型或划线后重试。</span>}
+            {pending.concepts > 0 && (caps.llm
+              ? <button onClick={() => start()} className="rounded-lg bg-clay-ink text-white px-4 py-2">生成图谱（{pending.concepts} 本）</button>
+              : <Link to="/settings" className="text-clay-ink">生成图谱需要模型 · 去设置</Link>)}
+            {!empty && pending.concepts === 0 && caps.llm &&
+              <button onClick={() => { if (window.confirm('重新生成会替换已提取的概念，继续？')) start(true) }}
+                className="text-clay-ink">重新生成全部图谱</button>}
+          </>}
+      </div>
 
       <div ref={wrapRef} className="bg-surface rounded-2xl border border-line shadow-card overflow-hidden">
-        {loading ? (
-          <div className="p-10 text-sm text-ink-faint">加载中…</div>
-        ) : data.nodes.length === 0 ? (
-          <div className="p-10 text-sm text-ink-faint">还没有概念图谱。{!caps.loaded || caps.readonly ? '' : caps.llm ? '点上方「生成概念图谱」。' : '去设置配置 AI 后生成。'}</div>
+        {graphError ? (
+          <button className="p-8 text-sm text-clay-ink" onClick={() => setReload(n => n + 1)}>图谱加载失败 · 重试</button>
+        ) : loading ? (
+          <div className="p-10 text-sm text-ink-soft">加载中…</div>
+        ) : empty ? (
+          <div className="p-8 text-sm text-ink-soft leading-7">
+            {busy ? '任务完成后图谱会自动更新。'
+              : ready && !pending.concepts ? <>还没有可生成图谱的书。请先同步一本已读完且有划线的书。<Link to="/books" className="text-clay-ink">查看书架</Link></>
+              : ready ? '图谱会把读完的书里相近的划线联系起来。' : '暂无概念图谱。'}
+          </div>
         ) : (
           <ForceGraph2D
             ref={fgRef}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import useBackfill from '../useBackfill'
 import { Link } from 'react-router-dom'
 import { RefreshCw } from 'lucide-react'
 import { api } from '../api'
@@ -6,38 +6,12 @@ import { api } from '../api'
 /* 书架「X 本」同一行的轻提示：只做「读后总结」这一件价值即时可见的事。
    概念抽取是知识图谱的内部步骤，不在书架暴露（等图谱页就地触发）。 */
 export default function BatchGenerate() {
-  const [caps, setCaps]       = useState({ llm: false, loaded: false })
-  const [pending, setPending] = useState({ summaries: 0, concepts: 0 })
-  const [job, setJob]         = useState(null)
-  const pollRef = useRef(null)
+  const { caps, pending, job, start, starting, error, retry } = useBackfill('summaries')
+  const stop = () => api.backfillStop().catch(e => alert(e.message))
 
-  const refresh = () => api.backfillPending().then(setPending).catch(() => {})
-
-  useEffect(() => {
-    let cancelled = false
-    api.capabilities().then(c => {
-      if (cancelled) return
-      setCaps({ ...c, loaded: true })
-      if (c.readonly) return
-      refresh()
-      const tick = () => api.backfillStatus().then(j => { setJob(j); if (!j.running) refresh() }).catch(() => {})
-      tick()
-      pollRef.current = setInterval(tick, 2000)
-    }).catch(() => {})
-    return () => {
-      cancelled = true
-      if (pollRef.current) clearInterval(pollRef.current)
-    }
-  }, [])
-
-  const start = (kind) => api.backfillStart(kind).then(() => api.backfillStatus().then(setJob)).catch(e => alert(e.message))
-  const startForce = (kind) => {
-    if (!window.confirm('重抽全部会用当前设置里的模型，覆盖已生成的内容。继续？')) return
-    api.backfillStart(kind, true).then(() => api.backfillStatus().then(setJob)).catch(e => alert(e.message))
-  }
-  const stop  = () => api.backfillStop().catch(() => {})
-
-  if (caps.readonly) return null
+  if (error) return <button onClick={retry} className="text-sm text-clay-ink">{error} · 重试</button>
+  if (!caps || caps.readonly) return null
+  if (starting) return <span className="text-sm text-ink-soft">正在启动…</span>
 
   if (job?.running) {
     // 书架只管「读后总结」这件事
@@ -59,8 +33,7 @@ export default function BatchGenerate() {
     )
   }
 
-  // capabilities 还没回来之前不下结论，避免先闪「去设置」
-  if (!caps.loaded) return null
+  if (!pending?.finished) return null
 
   // 没配 LLM：有待生成才引导去设置；没有就不打扰
   if (!caps.llm) {
@@ -73,13 +46,19 @@ export default function BatchGenerate() {
 
   // 有待生成 → 只显示「生成（N）」；全部已生成 → 才显示「重抽全部」（换模型重来），二者不并存
   return pending.summaries > 0 ? (
-    <button onClick={() => start('summaries')} className="text-xs text-clay hover:text-clay-ink font-medium">
-      AI 生成读后总结（{pending.summaries}）
-    </button>
+    <span className="flex flex-wrap items-center gap-2">
+      {job?.kind === 'summaries' && job.fail > 0 &&
+        <span role="status" className="text-xs text-ink-soft">{job.fail} 本生成失败，请检查模型后重试</span>}
+      <button onClick={() => start()} className="text-sm text-clay-ink font-medium">
+        生成读后总结（{pending.summaries}）
+      </button>
+    </span>
   ) : (
-    <button onClick={() => startForce('summaries')} title="换模型后重新生成全部读后总结（覆盖已有）"
+    <button onClick={() => {
+      if (window.confirm('重新生成将替换全部读后总结，包括手写总结。独立笔记会保留。继续？')) start(true)
+    }} title="换模型后重新生成全部读后总结（覆盖已有）"
       className="text-xs text-ink-faint hover:text-clay">
-      重抽全部读后总结
+      重新生成全部读后总结
     </button>
   )
 }

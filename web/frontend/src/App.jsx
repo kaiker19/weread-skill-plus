@@ -93,6 +93,11 @@ function MobileNav({ readonly }) {
           </Link>
         )
       })}
+      {!readonly && (
+        <Link to="/settings" className="flex-1 flex flex-col items-center gap-0.5 py-2 text-[11px] text-ink-soft">
+          <SettingsIcon className="w-5 h-5" />设置
+        </Link>
+      )}
       {readonly && (
         <a href="https://wereadskill.kaiker.cc"
           className="flex-1 flex flex-col items-center gap-0.5 py-2 text-[11px] text-clay">
@@ -125,7 +130,7 @@ export default function App() {
   }, [])
 
   // 单机版：浏览器心跳。每 5s ping 一次，后端看门狗据此判活；关 tab 心跳停止，
-  // 服务自动退出，防止后台进程泄漏。关闭时再用 sendBeacon 通知立即退出。
+  // 服务超时退出。刷新也会触发 beforeunload，只有显式退出才立即关服。
   useEffect(() => {
     if (!standalone) return
     const ping = () => api.heartbeat().catch(() => {})
@@ -135,13 +140,10 @@ export default function App() {
     const onVisible = () => { if (document.visibilityState === 'visible') ping() }
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('focus', ping)
-    const onLeave = () => { try { navigator.sendBeacon('/api/shutdown') } catch {} }
-    window.addEventListener('beforeunload', onLeave)
     return () => {
       clearInterval(id)
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', ping)
-      window.removeEventListener('beforeunload', onLeave)
     }
   }, [standalone])
 

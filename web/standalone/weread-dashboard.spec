@@ -78,4 +78,5 @@ if _sys.platform == "darwin":
     app = BUNDLE(coll, name="WeRead Dashboard.app",
                  icon=str(_icon) if _icon.exists() else None,
                  bundle_identifier="com.weread.dashboard",
+                 version="1.31",
                  info_plist={"NSHighResolutionCapable": True, "LSBackgroundOnly": False})

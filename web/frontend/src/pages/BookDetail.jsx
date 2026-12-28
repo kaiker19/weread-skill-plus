@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { ArrowLeft, Bookmark, MessageSquare, Sparkles, RefreshCw, Pencil } from 'lucide-react'
+import { ArrowLeft, Bookmark, MessageSquare, Sparkles, RefreshCw, Pencil, PenLine } from 'lucide-react'
 import { api, fmtDate } from '../api'
 
 function groupByChapter(highlights) {
@@ -69,23 +69,23 @@ function DigestCard({ summary, representative, reviewCount, canGenerate, capsLoa
     <div className="bg-surface rounded-2xl border border-line shadow-card p-6 mb-6">
       <div className="flex items-center justify-between mb-3">
         <h2 className="text-sm font-medium text-clay-ink flex items-center gap-1.5">
-          <Sparkles className="w-4 h-4" /> {hasSummary ? '读后' : '速览'}
+          <Sparkles className="w-4 h-4" /> {hasSummary ? '读后总结' : '速览'}
         </h2>
         {!readonly && !editing && (
           <div className="flex items-center gap-3">
             <button onClick={startEdit}
-              className="flex items-center gap-1 text-xs text-ink-faint hover:text-clay">
+              className="flex items-center gap-1 text-xs text-ink-soft hover:text-clay">
               <Pencil className="w-3 h-3" /> {hasSummary ? '编辑' : '手写总结'}
             </button>
             {canGenerate ? (
               <button onClick={onGenerate} disabled={generating}
-                className="flex items-center gap-1 text-xs text-ink-faint hover:text-clay disabled:opacity-40">
+                className="flex items-center gap-1 text-xs text-ink-soft hover:text-clay disabled:opacity-40">
                 <RefreshCw className={`w-3 h-3 ${generating ? 'animate-spin' : ''}`} />
                 {generating ? '生成中…' : hasSummary ? 'AI 重新生成' : 'AI 生成总结'}
               </button>
             ) : !hasSummary && capsLoaded && (
-              <Link to="/settings" className="text-xs text-ink-faint hover:text-clay">
-                未配置 LLM · 去设置
+              <Link to="/settings" className="text-xs text-ink-soft hover:text-clay">
+                AI 总结需配置模型
               </Link>
             )}
           </div>
@@ -107,15 +107,15 @@ function DigestCard({ summary, representative, reviewCount, canGenerate, capsLoa
               {saving ? '保存中…' : '保存'}
             </button>
             <button onClick={() => setEditing(false)}
-              className="text-xs px-3 py-1.5 rounded-lg text-ink-faint hover:text-ink">取消</button>
-            <span className="text-[11px] text-ink-faint ml-auto">手写内容会覆盖自动生成</span>
+              className="text-xs px-3 py-1.5 rounded-lg text-ink-soft hover:text-ink">取消</button>
+            <span className="text-[11px] text-ink-soft ml-auto">手写内容会覆盖自动生成</span>
           </div>
         </div>
       ) : hasSummary ? (
         <SummaryBody text={summary} />
       ) : representative.length > 0 ? (
         <div className="space-y-2.5">
-          <p className="text-xs text-ink-faint">代表性划线（按全书语义中心选取）</p>
+          <p className="text-xs text-ink-soft">代表性划线（按全书语义中心选取）</p>
           {representative.map((h, i) => (
             <p key={i} className="reading text-[14px] text-ink leading-[1.8] pl-3 border-l-2 border-clay/30">
               {h.content}
@@ -123,7 +123,7 @@ function DigestCard({ summary, representative, reviewCount, canGenerate, capsLoa
           ))}
         </div>
       ) : (
-        <p className="text-sm text-ink-faint">暂无可速览的内容。</p>
+        <p className="text-sm text-ink-soft">暂无可速览的内容。</p>
       )}
     </div>
   )
@@ -137,13 +137,18 @@ export default function BookDetail() {
   const [caps, setCaps]  = useState({ llm: false, readonly: false, loaded: false })
   const [generating, setGenerating] = useState(false)
 
+  const loadCaps = () => api.capabilities()
+    .then(c => setCaps({ ...c, loaded: true }))
+    .catch(() => setCaps({ error: true }))
+
   useEffect(() => {
     setLoading(true)
     api.book(id).then(setData).finally(() => setLoading(false))
-    api.capabilities().then(c => setCaps({ ...c, loaded: true })).catch(() => {})
+    loadCaps()
   }, [id])
 
   const onGenerate = () => {
+    if (data?.summary && !window.confirm('重新生成会替换当前总结，独立笔记会保留。继续？')) return
     setGenerating(true)
     api.summarizeBook(id, !!data?.summary)
       .then(r => setData(d => ({ ...d, summary: r.summary })))
@@ -156,8 +161,8 @@ export default function BookDetail() {
       .then(r => setData(d => ({ ...d, summary: r.summary })))
       .catch(e => { alert('保存失败：' + e.message); throw e })
 
-  if (loading) return <div className="p-10 text-sm text-ink-faint">加载中…</div>
-  if (!data)   return <div className="p-10 text-sm text-ink-faint">未找到该书籍</div>
+  if (loading) return <div className="p-10 text-sm text-ink-soft">加载中…</div>
+  if (!data)   return <div className="p-10 text-sm text-ink-soft">未找到该书籍</div>
 
   const { book, highlights, reviews, summary } = data
   const representative = data.digest?.representative || []
@@ -165,7 +170,7 @@ export default function BookDetail() {
 
   return (
     <div className="px-6 md:px-10 py-10 max-w-3xl mx-auto">
-      <Link to="/books" className="inline-flex items-center gap-1.5 text-xs text-ink-faint hover:text-ink mb-6">
+      <Link to="/books" className="inline-flex items-center gap-1.5 text-xs text-ink-soft hover:text-ink mb-6">
         <ArrowLeft className="w-3.5 h-3.5" /> 返回书架
       </Link>
 
@@ -178,7 +183,7 @@ export default function BookDetail() {
         <div className="min-w-0">
           <h1 className="reading text-xl font-semibold text-ink leading-snug">{book.title}</h1>
           <p className="text-sm text-ink-soft mt-1.5">{book.author}</p>
-          <div className="flex flex-wrap items-center gap-3 mt-4 text-xs text-ink-faint">
+          <div className="flex flex-wrap items-center gap-3 mt-4 text-xs text-ink-soft">
             {book.category && <span className="bg-paper border border-line px-2 py-0.5 rounded">{book.category}</span>}
             {book.finish_time
               ? <span className="text-emerald-600">读完于 {fmtDate(book.finish_time)}</span>
@@ -192,6 +197,13 @@ export default function BookDetail() {
         </div>
       </div>
 
+      {caps.error && <button onClick={loadCaps} className="mb-4 text-sm text-clay-ink">模型状态读取失败 · 重试</button>}
+      {caps.loaded && !caps.readonly && (
+        <Link to={`/write?book=${encodeURIComponent(id)}`} className="mb-5 inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm bg-clay-ink text-white">
+          <PenLine className="w-4 h-4" /> 写读书笔记
+        </Link>
+      )}
+
       {/* 速览：总结优先，否则提取式代表划线 */}
       <DigestCard
         summary={summary}
@@ -202,7 +214,7 @@ export default function BookDetail() {
         onGenerate={onGenerate}
         generating={generating}
         onSave={onSaveSummary}
-        readonly={!!caps.readonly}
+        readonly={!caps.loaded || caps.readonly}
       />
 
       {/* Tabs */}
@@ -233,7 +245,7 @@ export default function BookDetail() {
                       className="bg-surface rounded-xl border border-line shadow-card border-l-[3px] border-l-clay/40 px-5 py-4">
                       <p className="reading text-[15px] text-ink leading-[1.85]">{h.content}</p>
                       {h.create_time && (
-                        <p className="text-xs text-ink-faint mt-2.5">{fmtDate(h.create_time)}</p>
+                        <p className="text-xs text-ink-soft mt-2.5">{fmtDate(h.create_time)}</p>
                       )}
                     </div>
                   ))}
@@ -242,7 +254,7 @@ export default function BookDetail() {
             ))}
           </div>
         ) : (
-          <div className="text-center py-12 text-sm text-ink-faint">暂无划线</div>
+          <div className="text-center py-12 text-sm text-ink-soft">暂无划线</div>
         )
       )}
 
@@ -259,13 +271,13 @@ export default function BookDetail() {
                 )}
                 <p className="reading text-[15px] text-ink leading-[1.85]">{r.content}</p>
                 {r.create_time && (
-                  <p className="text-xs text-ink-faint mt-3">{fmtDate(r.create_time)}</p>
+                  <p className="text-xs text-ink-soft mt-3">{fmtDate(r.create_time)}</p>
                 )}
               </div>
             ))}
           </div>
         ) : (
-          <div className="text-center py-12 text-sm text-ink-faint">暂无批注</div>
+          <div className="text-center py-12 text-sm text-ink-soft">暂无批注</div>
         )
       )}
     </div>

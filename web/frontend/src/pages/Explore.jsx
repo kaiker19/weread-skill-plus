@@ -20,10 +20,10 @@ function PassageCard({ item }) {
           {isReview ? '批注' : '划线'}
         </span>
         {item.book_id
-          ? <Link to={`/books/${item.book_id}`} className="text-[11px] text-ink-faint hover:text-clay truncate">《{item.book_title}》</Link>
-          : <span className="text-[11px] text-ink-faint truncate">《{item.book_title}》</span>}
-        {simPct != null && <span className="ml-auto text-[11px] text-ink-faint">{simPct}%</span>}
-        {item.create_time && <span className="text-[11px] text-ink-faint">{fmtDate(item.create_time)}</span>}
+          ? <Link to={`/books/${item.book_id}`} className="text-[11px] text-ink-soft hover:text-clay truncate">《{item.book_title}》</Link>
+          : <span className="text-[11px] text-ink-soft truncate">《{item.book_title}》</span>}
+        {simPct != null && <span className="ml-auto text-[11px] text-ink-soft">{simPct}%</span>}
+        {item.create_time && <span className="text-[11px] text-ink-soft">{fmtDate(item.create_time)}</span>}
       </div>
     </div>
   )
@@ -66,20 +66,22 @@ export default function Explore() {
     <div className="px-6 md:px-10 py-8">
       <div className="mb-4">
         <h1 className="text-2xl font-semibold tracking-tight text-ink">探索</h1>
-        <p className="text-xs text-ink-faint mt-1.5">在概念地图里漫游；搜索会点亮相关概念，并列出语义相近的划线</p>
+        <p className="text-xs text-ink-soft mt-1.5">在概念地图里漫游；搜索会点亮相关概念，并列出语义相近的划线</p>
       </div>
 
-      <div className="relative max-w-xl mb-5">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-faint" />
-        <input
-          type="text"
-          placeholder="用一句话描述你在想的问题，越具体越准…"
-          value={q}
-          onChange={e => setQ(e.target.value)}
-          className="w-full pl-9 pr-4 py-2 text-sm border border-line rounded-lg bg-surface focus:outline-none focus:ring-2 focus:ring-clay/30"
-        />
+      <div className="max-w-xl mb-5">
+        <div className="relative">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-soft" />
+          <input
+            type="text" aria-label="搜索概念和划线"
+            placeholder="用一句话描述你在想的问题，越具体越准…"
+            value={q}
+            onChange={e => setQ(e.target.value)}
+            className="w-full pl-9 pr-4 py-2 text-sm border border-line rounded-lg bg-surface focus:outline-none focus:ring-2 focus:ring-clay/30"
+          />
+        </div>
         {!hasQ && (
-          <p className="text-[11px] text-ink-faint mt-2 leading-relaxed">
+          <p className="text-[11px] text-ink-soft mt-2 leading-relaxed">
             提示：问一个完整的问题比敲单词更准。如「如何面对风险和不确定性」「怎么判断一个东西是不是真的」
           </p>
         )}
@@ -94,25 +96,25 @@ export default function Explore() {
             <>
               <div className="flex items-center justify-between mb-1">
                 <h3 className="text-base font-semibold text-ink">{concept.tag}</h3>
-                <button onClick={() => setConcept(null)} className="text-ink-faint hover:text-ink text-sm">关闭</button>
+                <button onClick={() => setConcept(null)} className="text-ink-soft hover:text-ink text-sm">关闭</button>
               </div>
-              <p className="text-xs text-ink-faint mb-4">{concept.highlights.length} 条相关划线</p>
+              <p className="text-xs text-ink-soft mb-4">{concept.highlights.length} 条相关划线</p>
               <div className="space-y-4">
                 {concept.highlights.map((h, i) => (
                   <div key={i}>
                     <p className="reading text-[13.5px] text-ink leading-relaxed">{h.content}</p>
-                    <Link to={`/books/${h.book_id}`} className="text-xs text-ink-faint hover:text-clay">《{h.book_title}》</Link>
+                    <Link to={`/books/${h.book_id}`} className="text-xs text-ink-soft hover:text-clay">《{h.book_title}》</Link>
                   </div>
                 ))}
               </div>
             </>
           ) : (
             <>
-              <div className="text-xs text-ink-faint mb-3">
+              <div className="text-xs text-ink-soft mb-3">
                 「{debouncedQ}」相关划线 {loading ? '…' : `· ${strong.length + maybe.length} 条`}
               </div>
               {!loading && strong.length + maybe.length === 0 && (
-                <p className="text-xs text-ink-faint py-4">没有相近的划线。试试用一句话把问题说得更具体。</p>
+                <p className="text-xs text-ink-soft py-4">没有相近的划线。试试用一句话把问题说得更具体。</p>
               )}
               {strong.length > 0 && (
                 <>
@@ -124,7 +126,7 @@ export default function Explore() {
               )}
               {maybe.length > 0 && (
                 <>
-                  <div className="text-[11px] font-medium text-ink-faint mb-2">可能相关</div>
+                  <div className="text-[11px] font-medium text-ink-soft mb-2">可能相关</div>
                   <div className="space-y-2.5">
                     {maybe.map((p, i) => <PassageCard key={'m' + i} item={p} />)}
                   </div>
